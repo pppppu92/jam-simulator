@@ -1,0 +1,7 @@
+node_modules
+dist
+.DS_Store
+*.local
+.claude
+# ビルドで生成される完成品（npm run build）
+/渋滞シミュレーター.html
