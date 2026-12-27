@@ -1,6 +1,6 @@
-import { HEAT_SEGMENTS } from '../sim/simulation'
+import { HEAT_SEGMENTS, MERGE_TAPER } from '../sim/simulation'
 import type { Simulation } from '../sim/simulation'
-import type { Vehicle } from '../sim/types'
+import type { LaneClosure, Sag, Vehicle } from '../sim/types'
 import { makeCanvas, Scenery, SHADOW } from './scenery'
 import type { View } from './scenery'
 
@@ -15,6 +15,8 @@ const CAR_L = 6
 const CAR_W = 3.4
 const SHOULDER = 3
 const MAX_SCALE = 30
+const SAG_COLOR = '#f59e0b'
+const CLOSURE_COLOR = '#dc2626'
 const TAU = Math.PI * 2
 
 /**
@@ -102,10 +104,10 @@ export class Renderer {
     }
     if (!this.width || !this.height) return
     const view = this.view()
-    const key = [this.scale, this.cx, this.cy, this.courseLength, sim.laneCount].join()
+    const key = [this.scale, this.cx, this.cy, this.courseLength, sim.laneCount, JSON.stringify([sim.sags, sim.closure])].join()
     if (key !== this.cacheKey) {
       this.cacheKey = key
-      this.drawStatic(view, sim.laneCount)
+      this.drawStatic(view, sim)
     }
     const ctx = this.ctx
     ctx.setTransform(1, 0, 0, 1, 0, 0)
@@ -147,7 +149,8 @@ export class Renderer {
     ctx.setTransform(k, 0, 0, k, -view.left * k, -view.top * k)
   }
 
-  private drawStatic(view: View, lanes: number): void {
+  private drawStatic(view: View, sim: Simulation): void {
+    const { laneCount: lanes, sags, closure } = sim
     const ctx = this.layer.ctx
     this.worldTransform(ctx, view)
     this.scenery.draw(ctx, view)
@@ -181,7 +184,79 @@ export class Renderer {
       ring(r, line, '#eceee8')
     }
     ctx.setLineDash([])
+    for (const sag of sags) this.drawSag(ctx, sag, outer, inner)
+    if (closure.enabled) this.drawClosure(ctx, closure, outer)
     this.drawPosts(ctx, view, outer)
+    if (closure.enabled) this.drawInnerSign(ctx, view, closure.position, inner, '1車線規制', CLOSURE_COLOR)
+    for (const sag of sags) {
+      const text = `サグ部 -${Math.round(sag.drop * 100)}%`
+      this.drawInnerSign(ctx, view, sag.position + sag.length / 2, inner, text, '#b45309')
+    }
+  }
+
+  /** 両側の路肩を帯で示し、谷底（区間の中央）ほど路面を暗くして、くぼみに見せる */
+  private drawSag(ctx: CanvasRenderingContext2D, sag: Sag, outer: number, inner: number): void {
+    const start = sag.position / this.radius - Math.PI / 2
+    const sweep = sag.length / this.radius
+    const arc = (r: number, width: number, a: number, b: number, color: string) => {
+      ctx.strokeStyle = color
+      ctx.lineWidth = width
+      ctx.beginPath()
+      ctx.arc(0, 0, r, a, b)
+      ctx.stroke()
+    }
+    const parts = 24
+    for (let i = 0; i < parts; i++) {
+      const depth = Math.sin(((i + 0.5) / parts) * Math.PI)
+      const a = start + (sweep * i) / parts
+      arc((outer + inner) / 2, outer - inner, a, a + sweep / parts, `rgba(15,20,35,${(0.45 * depth).toFixed(2)})`)
+    }
+    const band = Math.max(SHOULDER, 3 / this.scale)
+    arc(outer + band / 2, band, start, start + sweep, SAG_COLOR)
+    arc(inner - band / 2, band, start, start + sweep, SAG_COLOR)
+  }
+
+  /** 通行止めの車線を赤白の縞で塗り、手前の斜めの列と区間の両脇にコーンを並べる */
+  private drawClosure(ctx: CanvasRenderingContext2D, closure: LaneClosure, outer: number): void {
+    const r = outer - (closure.lane + 0.5) * LANE_WIDTH
+    const start = closure.position / this.radius - Math.PI / 2
+    const sweep = closure.length / this.radius
+    const stripes = Math.round(closure.length / 5)
+    ctx.lineWidth = LANE_WIDTH - 1
+    for (let i = 0; i < stripes; i++) {
+      ctx.strokeStyle = i % 2 ? '#f3f4f6' : CLOSURE_COLOR
+      ctx.beginPath()
+      ctx.arc(0, 0, r, start + (sweep * i) / stripes, start + (sweep * (i + 1)) / stripes)
+      ctx.stroke()
+    }
+    const size = Math.max(0.9, 1.2 / this.scale)
+    const cone = (angle: number, radius: number) => {
+      for (const [k, color] of [[1.5, '#ffffff'], [1, '#f97316']] as const) {
+        ctx.fillStyle = color
+        ctx.beginPath()
+        ctx.arc(radius * Math.cos(angle), radius * Math.sin(angle), size * k, 0, TAU)
+        ctx.fill()
+      }
+    }
+    const half = LANE_WIDTH / 2
+    for (let d = 0; d <= closure.length; d += 20) {
+      const angle = start + d / this.radius
+      cone(angle, r - half)
+      cone(angle, r + half)
+    }
+    // 規制の始点へ向かって車線を斜めにふさぐ。右の車線ほど内側（右側）から閉じる
+    const side = closure.lane === 0 ? 1 : -1
+    const taper = MERGE_TAPER - 3
+    for (let i = 0; i <= 4; i++) {
+      cone(start - (taper * (1 - i / 4)) / this.radius, r + side * half * (1 - i / 2))
+    }
+  }
+
+  /** 距離標識と重ならないよう、コースの内側に立てる */
+  private drawInnerSign(ctx: CanvasRenderingContext2D, view: View, position: number, inner: number, text: string, color: string): void {
+    const angle = position / this.radius - Math.PI / 2
+    const r = inner - SHOULDER - 2
+    this.drawSign(ctx, view, r * Math.cos(angle), r * Math.sin(angle), angle + Math.PI, text, color)
   }
 
   private drawPosts(ctx: CanvasRenderingContext2D, view: View, outer: number): void {
@@ -200,25 +275,28 @@ export class Renderer {
       ctx.stroke()
       if (major) signs.push({ x: c * end, y: s * end, angle, text: `${m / 1000}km` })
     }
+    for (const sign of signs) this.drawSign(ctx, view, sign.x, sign.y, sign.angle, sign.text, '#17683c')
+  }
+
+  /** ワールド座標 (x, y) から angle の向きへ離して標識を描く */
+  private drawSign(ctx: CanvasRenderingContext2D, view: View, wx: number, wy: number, angle: number, text: string, color: string): void {
     // 文字はズームに関係なく読めるよう、画面座標で正立させて描く
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
     ctx.font = 'bold 11px system-ui, sans-serif'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    for (const sign of signs) {
-      const w = ctx.measureText(sign.text).width + 10
-      const x = (sign.x - view.left) * this.scale + Math.cos(sign.angle) * (w / 2 + 2)
-      const y = (sign.y - view.top) * this.scale + Math.sin(sign.angle) * 11
-      ctx.fillStyle = '#17683c'
-      ctx.strokeStyle = '#ffffff'
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.roundRect(x - w / 2, y - 8, w, 16, 4)
-      ctx.fill()
-      ctx.stroke()
-      ctx.fillStyle = '#ffffff'
-      ctx.fillText(sign.text, x, y + 0.5)
-    }
+    const w = ctx.measureText(text).width + 10
+    const x = (wx - view.left) * this.scale + Math.cos(angle) * (w / 2 + 2)
+    const y = (wy - view.top) * this.scale + Math.sin(angle) * 11
+    ctx.fillStyle = color
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.roundRect(x - w / 2, y - 8, w, 16, 4)
+    ctx.fill()
+    ctx.stroke()
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(text, x, y + 0.5)
   }
 
   private drawHeat(view: View, sim: Simulation): void {

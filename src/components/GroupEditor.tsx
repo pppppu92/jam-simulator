@@ -87,6 +87,7 @@ export function GroupEditor({ groups, onChange }: Props) {
               display={`${g.speedKmh} km/h`}
               onChange={(speedKmh) => patch({ speedKmh })}
             />
+            <Toggle label="サグ部で速度が下がる" checked={g.slowsAtSag} onChange={(slowsAtSag) => patch({ slowsAtSag })} />
           </fieldset>
         )
       })}

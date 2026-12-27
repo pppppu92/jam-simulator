@@ -1,8 +1,11 @@
 import { Undo2, X } from 'lucide-react'
+import { withCourseLength, withLaneCount } from '../sim/config'
 import { CAR_LENGTH } from '../sim/simulation'
 import type { SimConfig, SimParams } from '../sim/types'
 import { buttonClass, IconButton, panelClass, Section, Slider, Toggle } from './controls'
+import { ClosureEditor } from './ClosureEditor'
 import { GroupEditor } from './GroupEditor'
+import { SagEditor } from './SagEditor'
 
 interface Props {
   config: SimConfig
@@ -41,8 +44,12 @@ export function ControlPanel(props: Props) {
           <X size={18} />
         </IconButton>
       </header>
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-3 pb-3">
+      <div className="relative min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-3 pb-3">
         <GroupEditor groups={config.groups} onChange={(groups) => onConfigChange({ ...config, groups })} />
+
+        <SagEditor params={params} onChange={setParams} />
+
+        <ClosureEditor params={params} onChange={(closure) => setParams({ closure })} />
 
         <Section title="追い越しルール" note="前の遅い車に「安全車間距離 + N車身」以内まで近づくと追い越しを始めます。">
           {CAR_SLIDERS.map(({ key, label, max }) => (
@@ -59,7 +66,7 @@ export function ControlPanel(props: Props) {
         </Section>
 
         <Section title="コース" note="変更すると配置をやり直します。">
-          <Slider label="全長" value={params.courseLength} min={2000} max={5000} step={100} display={`${params.courseLength} m`} onChange={(courseLength) => setParams({ courseLength })} />
+          <Slider label="全長" value={params.courseLength} min={2000} max={5000} step={100} display={`${params.courseLength} m`} onChange={(courseLength) => setParams(withCourseLength(params, courseLength))} />
           <div className="flex gap-2" role="group" aria-label="車線数">
             {([2, 3] as const).map((n) => (
               <button
@@ -67,7 +74,7 @@ export function ControlPanel(props: Props) {
                 type="button"
                 aria-pressed={params.laneCount === n}
                 className={`${buttonClass} flex-1 aria-pressed:border-sky-300 aria-pressed:bg-sky-600`}
-                onClick={() => setParams({ laneCount: n })}
+                onClick={() => setParams(withLaneCount(params, n))}
               >
                 {n}車線
               </button>

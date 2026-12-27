@@ -1,5 +1,5 @@
 import { MAX_VEHICLES } from './config'
-import type { GroupConfig, SimConfig, SimParams, SimStats, SpeedSample, Vehicle } from './types'
+import type { GroupConfig, LaneClosure, Sag, SimConfig, SimParams, SimStats, SpeedSample, Vehicle } from './types'
 
 export const CAR_LENGTH = 4.5
 export const FIXED_DT = 1 / 60
@@ -23,6 +23,23 @@ const LANE_CLEAR_PROGRESS = 0.6
 const LANE_COOLDOWN = 1.5
 /** 前車がこの差以上遅ければ追い越したいとみなす [m/s]。81km/hと80km/hの差(0.28)より小さくする */
 const SPEED_ADVANTAGE = 0.1
+
+/** サグ部での減速の上限 [m/s^2]。ブレーキを踏まずに勾配で失速する程度なので、ランプも点かない */
+const SAG_DECEL = 0.5
+
+/** 規制のこの距離手前から合流先を探し始める [m] */
+const MERGE_DISTANCE = 400
+/** 規制のこの距離手前からは、狭い隙間でも合流し、ファスナー合流なら隣の車線の車も譲る [m] */
+const ZIPPER_DISTANCE = 100
+/** 合流待ちの先頭が止まる位置から規制の始点までの距離 [m]。前進しながら斜めに合流するための余地 */
+export const MERGE_TAPER = 15
+/**
+ * ファスナー合流のとき、前後に最低限必要な車間 [m]。
+ * 譲る車は MIN_GAP を空けて止まるので、それより小さくしないと合流が成立しない
+ */
+const ZIPPER_GAP = 1
+/** 合流の位置合わせや、譲るための減速の上限 [m/s^2] */
+const MERGE_DECEL = 2
 
 const JAM_SPEED = 40 / 3.6
 const HISTORY_INTERVAL = 0.5
@@ -69,6 +86,14 @@ export class Simulation {
     return this.params.courseLength
   }
 
+  get sags(): readonly Sag[] {
+    return this.params.sags
+  }
+
+  get closure(): LaneClosure {
+    return this.params.closure
+  }
+
   get laneCount(): number {
     return this.params.laneCount
   }
@@ -95,10 +120,16 @@ export class Simulation {
     }
     const lanes = this.params.laneCount
     const spacing = this.courseLength / Math.max(1, order.length)
-    const roomyV = Math.max(0, (spacing * lanes - CAR_LENGTH - MIN_GAP) / TIME_HEADWAY)
     order.forEach((g, i) => {
-      this.vehicles.push(this.createVehicle(g, i * spacing, i % lanes, roomyV))
+      const s = i * spacing
+      let lane = i % lanes
+      if (this.isClosedAt(s, lane)) lane += lane > 0 ? -1 : 1
+      this.vehicles.push(this.createVehicle(g, s, lane, Infinity))
     })
+    for (const c of this.vehicles) {
+      const ahead = this.findAhead(c, c.lane)
+      if (ahead) c.v = Math.min(c.v, Math.max(0, (ahead.gap - MIN_GAP) / TIME_HEADWAY))
+    }
     this.updateFlags()
     this.recordHistory()
   }
@@ -185,21 +216,32 @@ export class Simulation {
   }
 
   private planMove(c: Vehicle): { accel: number; room: number; leaderV: number } {
-    let command = A_MAX * (1 - (c.v / c.targetV) ** 4)
+    const target = this.effectiveTarget(c)
+    let command = A_MAX * (1 - (c.v / target) ** 4)
+    if (target < c.targetV) command = Math.max(command, -SAG_DECEL)
     let room = Infinity
     let leaderV = Infinity
     // 車線変更中は両方の車線の前車に注意する
     const lanes = this.occupies(c, c.fromLane) ? [c.lane, c.fromLane] : [c.lane]
     for (const lane of new Set(lanes)) {
+      const wall = this.distanceToClosure(c, lane)
+      if (wall < Infinity) {
+        const gap = wall - CAR_LENGTH / 2
+        // 合流先が決まるまでは、始点の手前に止まっている前車がいるとみなす
+        if (lane === c.lane) command = Math.min(command, followAccel(c, 0, gap - MERGE_TAPER))
+        room = Math.max(0, gap - HARD_GAP)
+        leaderV = 0
+      }
       const ahead = this.findAhead(c, lane)
       if (!ahead) continue
-      command = Math.min(command, followAccel(c, ahead))
+      command = Math.min(command, followAccel(c, ahead.vehicle.v, ahead.gap))
       const r = Math.max(0, ahead.gap - HARD_GAP)
       if (r < room) {
         room = r
         leaderV = ahead.vehicle.v
       }
     }
+    command = Math.min(command, this.alignAccel(c), this.yieldAccel(c))
     if (c.dawdle > 0) {
       command = Math.min(command, -(0.5 + 2.5 * this.params.fluctuationStrength))
     }
@@ -210,7 +252,72 @@ export class Simulation {
     return { accel, room, leaderV }
   }
 
+  /** 位置 s の車線 lane が規制区間の中か */
+  private isClosedAt(s: number, lane: number): boolean {
+    const { enabled, position, length, lane: closed } = this.params.closure
+    return enabled && lane === closed && this.wrap(s - position) < length
+  }
+
+  /** 車線 lane を進んだとき、規制の始点までの距離 [m]。規制がないか、すでに区間内なら Infinity */
+  private distanceToClosure(c: Vehicle, lane: number): number {
+    const { enabled, position, lane: closed } = this.params.closure
+    if (!enabled || lane !== closed || this.isClosedAt(c.s, lane)) return Infinity
+    return this.wrap(position - c.s)
+  }
+
+  /** 規制のため、車線 lane には入れない（いるなら出なければならない）か */
+  private mustLeave(c: Vehicle, lane: number): boolean {
+    return this.isClosedAt(c.s, lane) || this.distanceToClosure(c, lane) < MERGE_DISTANCE
+  }
+
+  /** 規制の直前で合流しようとしているか */
+  private isMerging(c: Vehicle): boolean {
+    return c.laneProgress === 1 && this.distanceToClosure(c, c.lane) < ZIPPER_DISTANCE
+  }
+
+  /** 隣の車と並走したまま端まで行かないよう、合流先の前車の後ろへ位置を合わせる加速度 */
+  private alignAccel(c: Vehicle): number {
+    if (!this.isMerging(c)) return Infinity
+    // 3車線の中央からは左右どちらへも出られるので、楽なほうに合わせる
+    let best = -Infinity
+    for (const lane of this.adjacentLanes(c)) {
+      const ahead = this.findAhead(c, lane)
+      best = Math.max(best, ahead ? followAccel(c, ahead.vehicle.v, ahead.gap) : Infinity)
+    }
+    return Math.max(-MERGE_DECEL, best)
+  }
+
+  /** 合流しようとしている車のすぐ後ろにいて、まだ譲っていなければ、車間を空ける加速度を返す */
+  private yieldAccel(c: Vehicle): number {
+    const { enabled, zipper, lane } = this.params.closure
+    if (!enabled || !zipper || c.yielded || Math.abs(c.lane - lane) !== 1) return Infinity
+    const ahead = this.findAhead(c, lane)
+    if (!ahead || !this.isMerging(ahead.vehicle)) return Infinity
+    if (this.findBehind(ahead.vehicle, c.lane)?.vehicle !== c) return Infinity
+    // 近すぎる車は譲らず先に行く。ここで止まると、入れない隙間のまま両者が動けなくなる
+    if (ahead.gap < ZIPPER_GAP + brakingDistance(c.v - ahead.vehicle.v)) return Infinity
+    return Math.max(-MERGE_DECEL, followAccel(c, ahead.vehicle.v, ahead.gap))
+  }
+
+  private adjacentLanes(c: Vehicle): number[] {
+    return [c.lane - 1, c.lane + 1].filter((lane) => lane >= 0 && lane < this.params.laneCount)
+  }
+
+  /** サグ部の影響を含めた、いま出そうとしている速度 */
+  private effectiveTarget(c: Vehicle): number {
+    if (!c.slowsAtSag) return c.targetV
+    let drop = 0
+    for (const sag of this.params.sags) {
+      if (this.wrap(c.s - sag.position) < sag.length) drop = Math.max(drop, sag.drop)
+    }
+    return c.targetV * (1 - drop)
+  }
+
   private updateTimers(c: Vehicle): void {
+    if (c.yielded) {
+      const { enabled, position, length } = this.params.closure
+      if (!enabled || this.wrap(c.s - position) < length) c.yielded = false
+    }
     if (c.laneProgress < 1) {
       c.laneProgress = Math.min(1, c.laneProgress + FIXED_DT / LANE_CHANGE_TIME)
       if (c.laneProgress === 1) {
@@ -233,7 +340,12 @@ export class Simulation {
   }
 
   private decideLane(c: Vehicle): void {
-    if (c.laneProgress < 1 || c.cooldown > 0) return
+    if (c.laneProgress < 1) return
+    if (this.mustLeave(c, c.lane)) {
+      this.mergeOut(c)
+      return
+    }
+    if (c.cooldown > 0) return
     const ahead = this.findAhead(c, c.lane)
 
     if (c.lane < this.params.laneCount - 1 && this.wantsToPass(c, ahead)) {
@@ -249,25 +361,39 @@ export class Simulation {
     }
   }
 
+  /** 規制される車線から隣へ移る。始点が近いか区間内なら、狭い隙間にも入る */
+  private mergeOut(c: Vehicle): void {
+    const urgent = this.isClosedAt(c.s, c.lane) || this.distanceToClosure(c, c.lane) < ZIPPER_DISTANCE
+    for (const lane of this.adjacentLanes(c)) {
+      const { safeFrontCars, safeRearCars } = this.params
+      const ok = urgent
+        ? this.hasRoom(c, lane, 0, 0, this.params.closure.zipper ? ZIPPER_GAP : MIN_GAP)
+        : this.hasRoom(c, lane, safeFrontCars * CAR_LENGTH, safeRearCars * CAR_LENGTH)
+      if (!ok) continue
+      const behind = this.findBehind(c, lane)
+      if (urgent && behind && this.params.closure.zipper) behind.vehicle.yielded = true
+      this.startLaneChange(c, lane)
+      return
+    }
+  }
+
   /** 自分より遅い前車に「安全車間距離 + N車身」以内まで近づいたか */
   private wantsToPass(c: Vehicle, ahead: Neighbor | null): boolean {
-    if (!ahead || ahead.vehicle.v > c.targetV - SPEED_ADVANTAGE) return false
+    if (!ahead || ahead.vehicle.v > this.effectiveTarget(c) - SPEED_ADVANTAGE) return false
     return ahead.gap <= safeDistance(c.v) + this.params.overtakeCars * CAR_LENGTH
   }
 
-  /** 車身数のマージンに加え、速度差があっても通常減速で間に合うかを確かめる */
   private isLaneSafe(c: Vehicle, lane: number, rearCars: number): boolean {
+    if (this.mustLeave(c, lane)) return false
+    return this.hasRoom(c, lane, this.params.safeFrontCars * CAR_LENGTH, rearCars * CAR_LENGTH)
+  }
+
+  /** 前後の車間が front / rear 以上あり、速度差があっても通常減速で minGap を残して止まれるか */
+  private hasRoom(c: Vehicle, lane: number, front: number, rear: number, minGap = MIN_GAP): boolean {
     const ahead = this.findAhead(c, lane)
-    if (ahead) {
-      const need = MIN_GAP + brakingDistance(c.v - ahead.vehicle.v)
-      if (ahead.gap < Math.max(this.params.safeFrontCars * CAR_LENGTH, need)) return false
-    }
+    if (ahead && ahead.gap < Math.max(front, minGap + brakingDistance(c.v - ahead.vehicle.v))) return false
     const behind = this.findBehind(c, lane)
-    if (behind) {
-      const need = MIN_GAP + brakingDistance(behind.vehicle.v - c.v)
-      if (behind.gap < Math.max(rearCars * CAR_LENGTH, need)) return false
-    }
-    return true
+    return !behind || behind.gap >= Math.max(rear, minGap + brakingDistance(behind.vehicle.v - c.v))
   }
 
   private startLaneChange(c: Vehicle, lane: number): void {
@@ -324,11 +450,13 @@ export class Simulation {
       v: Math.min(targetV, maxV),
       a: 0,
       targetV,
+      slowsAtSag: g.slowsAtSag,
       lane,
       fromLane: lane,
       laneProgress: 1,
       cooldown: LANE_COOLDOWN * this.random(),
       dawdle: 0,
+      yielded: false,
       braking: false,
       jammed: false,
     }
@@ -348,6 +476,7 @@ export class Simulation {
         if (c.groupId !== g.id) continue
         c.targetV = g.speedKmh / 3.6
         c.color = g.color
+        c.slowsAtSag = g.slowsAtSag
       }
       const missing = remaining.get(g.id) ?? 0
       for (let i = 0; i < missing && this.vehicles.length < MAX_VEHICLES; i++) this.insertVehicle(g)
@@ -363,16 +492,19 @@ export class Simulation {
     for (let l = 0; l < this.params.laneCount; l++) {
       const occupants = this.vehicles.filter((c) => this.occupies(c, l))
       if (occupants.length === 0) {
-        this.vehicles.push(this.createVehicle(g, this.random() * this.courseLength, l, Infinity))
+        const p = this.random() * this.courseLength
+        const { position, length } = this.params.closure
+        this.vehicles.push(this.createVehicle(g, this.isClosedAt(p, l) ? this.wrap(position + length) : p, l, Infinity))
         return
       }
       for (const c of occupants) {
         // 車線に1台だけなら前車は存在せず、1周ぶんが空いている
         const ahead = this.findAhead(c, l)
         const gap = ahead ? ahead.gap : this.courseLength - CAR_LENGTH
-        if (gap > bestGap) {
+        const middle = this.wrap(c.s + (gap + CAR_LENGTH) / 2)
+        if (gap > bestGap && !this.isClosedAt(middle, l)) {
           bestGap = gap
-          s = this.wrap(c.s + (gap + CAR_LENGTH) / 2)
+          s = middle
           lane = l
           leaderV = ahead ? ahead.vehicle.v : c.v
         }
@@ -420,10 +552,10 @@ export class Simulation {
 }
 
 /** 前車への追従加速度 (IDM+)。同じ速度で走る前車に対し、d < d_safe で減速、d > d_safe で加速になる */
-function followAccel(c: Vehicle, ahead: Neighbor): number {
-  const closing = (c.v * (c.v - ahead.vehicle.v)) / (2 * Math.sqrt(A_MAX * B_COMFORT))
+function followAccel(c: Vehicle, leaderV: number, leaderGap: number): number {
+  const closing = (c.v * (c.v - leaderV)) / (2 * Math.sqrt(A_MAX * B_COMFORT))
   const desired = Math.max(MIN_GAP, safeDistance(c.v) + closing)
-  const gap = Math.max(ahead.gap, 0.1)
+  const gap = Math.max(leaderGap, 0.1)
   return A_MAX * (1 - (desired / gap) ** 2)
 }
 

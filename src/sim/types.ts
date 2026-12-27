@@ -6,6 +6,32 @@ export interface GroupConfig {
   /** 目標速度 40〜140 km/h */
   speedKmh: number
   color: string
+  /** サグ部で速度が下がるか */
+  slowsAtSag: boolean
+}
+
+/** サグ部（下り坂から上り坂に変わり、気づかないうちに速度が落ちる区間） */
+export interface Sag {
+  id: number
+  /** 始点 [m] 0 <= position < courseLength。ここから進行方向へ length 続く */
+  position: number
+  /** 区間長 [m] */
+  length: number
+  /** 速度低下の割合 0〜1 */
+  drop: number
+}
+
+/** 1車線規制。区間内で1つの車線だけを通行止めにする */
+export interface LaneClosure {
+  enabled: boolean
+  /** 始点 [m] 0 <= position < courseLength。ここから進行方向へ length 続く */
+  position: number
+  /** 区間長 [m] */
+  length: number
+  /** 通行止めにする車線（0 = 走行車線） */
+  lane: number
+  /** ファスナー合流。隣の車線の車が、合流する車へ1台ずつ交互に譲る */
+  zipper: boolean
 }
 
 export interface SimParams {
@@ -24,6 +50,8 @@ export interface SimParams {
   fluctuationEnabled: boolean
   /** 揺らぎの強度 0〜1 */
   fluctuationStrength: number
+  sags: Sag[]
+  closure: LaneClosure
 }
 
 export interface SimConfig {
@@ -43,6 +71,8 @@ export interface Vehicle {
   a: number
   /** 目標速度 [m/s] */
   targetV: number
+  /** サグ部で速度が下がるか */
+  slowsAtSag: boolean
   /** 所属車線。0 = 走行車線（左）、大きいほど追い越し側（右）。車線変更中は変更先 */
   lane: number
   /** 車線変更の変更元。変更中でなければ lane と同じ */
@@ -53,6 +83,8 @@ export interface Vehicle {
   cooldown: number
   /** ランダムブレーキの残り時間 [s] */
   dawdle: number
+  /** 規制の手前で、すでに1台に譲ったか（1台ずつ交互に合流するため） */
+  yielded: boolean
   braking: boolean
   jammed: boolean
 }

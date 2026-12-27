@@ -43,7 +43,7 @@ export default function App() {
   const maxTargetKmh = Math.max(0, ...config.groups.filter((g) => g.enabled).map((g) => g.speedKmh))
 
   return (
-    <main className="relative h-full w-full overflow-hidden bg-green-700 font-sans">
+    <main className="relative h-full w-full overflow-clip bg-green-700 font-sans">
       <h1 className="sr-only">渋滞シミュレーター</h1>
       <SimulationCanvas sim={sim} playing={playing} timeScale={timeScale} heatmap={heatmap} settingsOpen={panelOpen} onSample={sample} />
 

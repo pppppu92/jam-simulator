@@ -1,49 +1,21 @@
 import { describe, expect, test } from 'vitest'
-import { DEFAULT_CONFIG, addGroup, totalVehicles, updateGroup } from './config'
-import { CAR_LENGTH, FIXED_DT, Simulation } from './simulation'
-import type { GroupConfig, SimConfig, SimParams, Vehicle } from './types'
-
-function config(params: Partial<SimParams> = {}, groups = DEFAULT_CONFIG.groups): SimConfig {
-  return { groups, params: { ...DEFAULT_CONFIG.params, ...params } }
-}
-
-function group(id: number, count: number, speedKmh: number): GroupConfig {
-  return { id, enabled: true, count, speedKmh, color: '#fff' }
-}
-
-/** 車体が占有している車線（描画上、元の車線から抜けきるまでは両方） */
-function lanesOf(c: Vehicle): number[] {
-  return c.laneProgress < 0.6 ? [c.lane, c.fromLane] : [c.lane]
-}
-
-/** 同じ車線にいる車どうしの最小の車体間隔 */
-function minGap(sim: Simulation): number {
-  let min = Infinity
-  for (let lane = 0; lane < sim.laneCount; lane++) {
-    const s = sim.vehicles
-      .filter((c) => lanesOf(c).includes(lane))
-      .map((c) => c.s)
-      .sort((a, b) => a - b)
-    if (s.length < 2) continue
-    s.forEach((x, i) => {
-      const next = i + 1 < s.length ? s[i + 1] : s[0] + sim.courseLength
-      min = Math.min(min, next - x - CAR_LENGTH)
-    })
-  }
-  return min
-}
-
-function run(sim: Simulation, seconds: number, each?: () => void): void {
-  for (let i = 0; i < seconds / FIXED_DT; i++) {
-    sim.step()
-    each?.()
-  }
-}
+import { DEFAULT_CONFIG, addGroup, addSag, totalVehicles, updateGroup, updateSag, withCourseLength } from './config'
+import { FIXED_DT, Simulation } from './simulation'
+import { config, group, minGap, run } from './testUtils'
+import type { SimParams } from './types'
 
 describe('衝突防止', () => {
   test.each<[string, Partial<SimParams>]>([
     ['2車線・最短コース・揺らぎ最大', { courseLength: 2000, fluctuationStrength: 1 }],
     ['3車線・最短コース・揺らぎ最大', { courseLength: 2000, laneCount: 3, fluctuationStrength: 1 }],
+    [
+      '走行車線の規制',
+      { courseLength: 2000, closure: { enabled: true, position: 1900, length: 300, lane: 0, zipper: true } },
+    ],
+    [
+      '3車線で中央を規制',
+      { laneCount: 3, closure: { enabled: true, position: 500, length: 500, lane: 1, zipper: true } },
+    ],
     [
       '車線変更マージンなし',
       { fluctuationStrength: 1, overtakeCars: 10, returnCars: 0, safeFrontCars: 0, safeRearCars: 0 },
@@ -120,6 +92,55 @@ describe('走行と追い越し', () => {
       expect(fast.lane).toBe(0)
     })
     expect(fast.v * 3.6).toBeLessThan(65)
+  })
+})
+
+describe('サグ部', () => {
+  /** 1台だけ走らせて、サグ部の中と外での最低速度 [km/h] を測る */
+  function lowestSpeeds(slowsAtSag: boolean) {
+    const sag = { id: 1, position: 2900, length: 400, drop: 0.2 } // コースの始点をまたぐ
+    const groups = [{ ...group(1, 1, 100), slowsAtSag }]
+    const sim = new Simulation(config({ fluctuationEnabled: false, sags: [sag] }, groups))
+    const [car] = sim.vehicles
+    car.s = 2000
+    let inside = Infinity
+    let braked = false
+    run(sim, 60, () => {
+      const inSag = car.s >= 2900 || car.s < 300
+      if (inSag) inside = Math.min(inside, car.v * 3.6)
+      braked ||= car.braking
+    })
+    return { inside, after: car.v * 3.6, braked }
+  }
+
+  test('影響を受けるグループは緩やかに減速し、抜けると目標速度へ戻る', () => {
+    const { inside, after, braked } = lowestSpeeds(true)
+    expect(inside).toBeGreaterThan(79)
+    expect(inside).toBeLessThan(85)
+    expect(after).toBeGreaterThan(97)
+    expect(braked).toBe(false)
+  })
+
+  test('影響を受けないグループは減速しない', () => {
+    expect(lowestSpeeds(false).inside).toBeGreaterThan(99)
+  })
+
+  test('グループの設定は走行中の車両にもすぐ反映される', () => {
+    const sim = new Simulation(config())
+    run(sim, 1)
+    const groups = updateGroup(DEFAULT_CONFIG.groups, 2, { slowsAtSag: false })
+    sim.setConfig(config({}, groups))
+    expect(sim.elapsed).toBeGreaterThan(0)
+    for (const c of sim.vehicles) expect(c.slowsAtSag).toBe(c.groupId !== 2)
+  })
+
+  test('追加は3か所まで。コース長を変えても同じ場所に残る', () => {
+    let params = DEFAULT_CONFIG.params
+    for (let i = 0; i < 5; i++) params = addSag(params)
+    expect(params.sags).toHaveLength(3)
+    params = updateSag(params, 1, { position: 2990 })
+    params = withCourseLength(params, 2000)
+    expect(params.sags.map((s) => s.position)).toEqual([1990, 1000, 1500])
   })
 })
 
