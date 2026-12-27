@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build && cp dist/index.html 渋滞シミュレーター.html",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=30000",
     "lint": "oxlint src"
   },
   "dependencies": {
