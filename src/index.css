@@ -1,5 +1,8 @@
 @import 'tailwindcss';
 
+/* スマートフォン（横向きは幅が広いので高さでも判定する）。App.tsx の COMPACT_QUERY と揃える */
+@custom-variant compact (@media (width < 768px) or (height < 480px));
+
 html,
 body,
 #root {

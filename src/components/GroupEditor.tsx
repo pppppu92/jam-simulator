@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import {
   addGroup,
+  maxCountFor,
   MAX_GROUPS,
   MAX_VEHICLES,
   removeGroup,
@@ -29,7 +30,7 @@ function CountInput({ label, value, onCommit }: { label: string; value: number; 
     <input
       type="number"
       aria-label={label}
-      className={`w-16 rounded-lg border border-white/20 bg-slate-800 px-2 py-1 text-right text-xs ${focusRing}`}
+      className={`w-16 rounded-lg border border-white/20 bg-slate-800 px-2 py-1 text-right text-xs compact:h-11 compact:text-base ${focusRing}`}
       min={0}
       max={MAX_VEHICLES}
       value={draft ?? value}
@@ -74,8 +75,8 @@ export function GroupEditor({ groups, onChange }: Props) {
               </IconButton>
             </div>
             <div className="flex items-end gap-2">
-              <div className="grow">
-                <Slider label="台数" value={g.count} min={0} max={MAX_VEHICLES} display={`${g.count} 台`} onChange={(count) => patch({ count })} />
+              <div className="min-w-0 grow">
+                <Slider label="台数" value={g.count} min={0} max={MAX_VEHICLES} limit={g.enabled ? maxCountFor(groups, g.id) : MAX_VEHICLES} display={`${g.count} 台`} onChange={(count) => patch({ count })} />
               </div>
               <CountInput label={`${name}の台数`} value={g.count} onCommit={(count) => patch({ count })} />
             </div>

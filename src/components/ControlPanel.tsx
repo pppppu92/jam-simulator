@@ -37,7 +37,7 @@ export function ControlPanel(props: Props) {
   const setParams = (patch: Partial<SimParams>) => onConfigChange({ ...config, params: { ...params, ...patch } })
 
   return (
-    <aside className={`${panelClass} absolute top-2 right-2 bottom-32 z-20 flex w-80 max-w-[calc(100vw-1rem)] flex-col xl:bottom-3`} aria-label="設定">
+    <aside className={`${panelClass} absolute top-2 right-2 bottom-32 z-20 flex w-80 max-w-[calc(100vw-1rem)] flex-col xl:bottom-3 compact:inset-0 compact:w-full compact:max-w-none compact:rounded-none compact:border-0 compact:bg-slate-900/95`} aria-label="設定">
       <header className="flex items-center justify-between p-3 pb-2">
         <h2 className="text-base font-bold">設定</h2>
         <IconButton label="設定パネルを閉じる" onClick={props.onClose}>

@@ -8,6 +8,8 @@ import { SpeedGraph } from './components/SpeedGraph'
 import { DEFAULT_CONFIG } from './sim/config'
 import { Simulation } from './sim/simulation'
 
+/** index.css の compact と同じ条件 */
+const COMPACT_QUERY = '(width < 768px) or (height < 480px)'
 const SPEED_PRESETS = [1, 2, 5, 10]
 
 export default function App() {
@@ -16,7 +18,7 @@ export default function App() {
   const [playing, setPlaying] = useState(true)
   const [timeScale, setTimeScale] = useState(1)
   const [heatmap, setHeatmap] = useState(true)
-  const [panelOpen, setPanelOpen] = useState(() => window.matchMedia('(min-width: 768px)').matches)
+  const [panelOpen, setPanelOpen] = useState(() => !window.matchMedia(COMPACT_QUERY).matches)
   const [snapshot, setSnapshot] = useState(() => ({ stats: sim.stats(), history: sim.history.slice() }))
 
   useEffect(() => {
